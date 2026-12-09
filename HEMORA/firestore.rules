@@ -1,0 +1,478 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() {
+      return request.auth != null;
+    }
+
+    function self(id) {
+      return signed() && request.auth.uid == id;
+    }
+
+    function linkPath(id) {
+      return /databases/$(database)/documents/vinculos/$(id);
+    }
+
+    function userPath(id) {
+      return /databases/$(database)/documents/usuarios/$(id);
+    }
+
+    function hospitalPath(id) {
+      return /databases/$(database)/documents/hospitais/$(id);
+    }
+
+    function campaignPath(id) {
+      return /databases/$(database)/documents/campanhas/$(id);
+    }
+
+    function active() {
+      return signed() && exists(linkPath(request.auth.uid)) && get(linkPath(request.auth.uid)).data.suspenso == false;
+    }
+
+    function role(r) {
+      return active() && get(linkPath(request.auth.uid)).data.papel == r;
+    }
+
+    function admin() {
+      return role('admin');
+    }
+
+    function person() {
+      return role('doador') || role('solicitante');
+    }
+
+    function activeInstitution(id) {
+      return id is string
+        && exists(linkPath(id))
+        && get(linkPath(id)).data.papel == 'instituicao'
+        && get(linkPath(id)).data.suspenso == false;
+    }
+
+    function activeAuthor(id) {
+      return id is string
+        && exists(linkPath(id))
+        && get(linkPath(id)).data.suspenso == false
+        && get(linkPath(id)).data.papel in ['solicitante', 'instituicao'];
+    }
+
+    function owner(h) {
+      return role('instituicao') && h.responsavel == request.auth.uid;
+    }
+
+    function ownerId(id) {
+      return owner(get(hospitalPath(id)).data);
+    }
+
+    function ownerAfter(id) {
+      return signed()
+        && getAfter(linkPath(request.auth.uid)).data.papel == 'instituicao'
+        && getAfter(linkPath(request.auth.uid)).data.suspenso == false
+        && getAfter(hospitalPath(id)).data.responsavel == request.auth.uid;
+    }
+
+    function operational(h) {
+      return h.status == 'aprovado' && activeInstitution(h.responsavel);
+    }
+
+    function operationalId(id) {
+      return operational(get(hospitalPath(id)).data);
+    }
+
+    function hospitalPublic(id) {
+      return get(hospitalPath(id)).data.status == 'aprovado';
+    }
+
+    function newDoc(id) {
+      return request.resource.data.id == id && request.resource.data.rev == 0;
+    }
+
+    function nextDoc() {
+      return request.resource.data.id == resource.data.id && request.resource.data.rev == resource.data.rev + 1;
+    }
+
+    function changed(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    function text(v, max) {
+      return v is string && v.size() <= max;
+    }
+
+    function nonempty(v, max) {
+      return text(v, max) && v.size()>0;
+    }
+
+    function date(v) {
+      return v is string && v.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}');
+    }
+
+    function blood(v) {
+      return v in ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-'];
+    }
+
+    function pending(v) {
+      return v in ['pendente', 'validada', 'suspenso'];
+    }
+
+    function validUser(d) {
+      return d.keys().hasOnly(['id', 'rev', 'nome', 'email', 'papel', 'sangue', 'cidade', 'telefone', 'nascimento', 'avisos', 'suspenso', 'criado', 'motivo_suspensao', 'notificacoes_vistas_em'])
+        && nonempty(d.nome, 190)
+        && text(d.email, 320)
+        && d.papel in ['doador', 'solicitante', 'instituicao', 'admin']
+        && (d.sangue == ''
+        || blood(d.sangue))
+        && text(d.cidade, 1900)
+        && text(d.telefone, 190)
+        && text(d.nascimento, 10)
+        && d.avisos is bool
+        && d.suspenso is bool
+        && text(d.criado, 40)
+        && text(d.get('motivo_suspensao', ''), 500)
+        && text(d.get('notificacoes_vistas_em', ''), 40);
+    }
+
+    function paired(id, d) {
+      return getAfter(linkPath(id)).data.id == id
+        && getAfter(linkPath(id)).data.papel == d.papel
+        && getAfter(linkPath(id)).data.suspenso == d.suspenso
+        && getAfter(linkPath(id)).data.rev == d.rev;
+    }
+
+    match /usuarios/{id} {
+      allow get: if self(id) || admin();
+      allow list: if admin();
+      allow create: if self(id)
+        && newDoc(id)
+        && !exists(linkPath(id))
+        && validUser(request.resource.data)
+        && request.resource.data.papel in ['doador', 'solicitante', 'instituicao']
+        && request.resource.data.suspenso == false
+        && request.resource.data.email == request.auth.token.email
+        && paired(id, request.resource.data);
+      allow update: if nextDoc()
+        && validUser(request.resource.data)
+        && paired(id, request.resource.data)
+        && ((self(id)
+        && active()
+        && changed(['rev', 'nome', 'sangue', 'cidade', 'telefone', 'nascimento', 'avisos', 'notificacoes_vistas_em']))
+        || (admin()
+        && resource.data.papel != 'admin'
+        && changed(['rev', 'suspenso', 'motivo_suspensao'])));
+      allow delete: if self(id) && active() && resource.data.papel != 'admin' && getAfter(linkPath(id)).data.suspenso == true;
+    }
+    match /vinculos/{id} {
+      // Consulta apenas dados básicos da conta.
+      allow get: if true;
+      allow list: if admin();
+      function validLink() {
+        let d=request.resource.data;
+        return d.keys().hasOnly(['id', 'papel', 'suspenso', 'rev'])
+          && d.id == id
+          && d.papel in ['doador', 'solicitante', 'instituicao', 'admin']
+          && d.suspenso is bool;
+      }
+
+      function matchesUser() {
+        let u=getAfter(userPath(id)).data;
+        let d=request.resource.data;
+        return u.id == id && u.papel == d.papel && u.suspenso == d.suspenso && u.rev == d.rev;
+      }
+
+      allow create: if self(id)
+        && newDoc(id)
+        && validLink()
+        && request.resource.data.papel != 'admin'
+        && request.resource.data.suspenso == false
+        && matchesUser();
+      allow update: if nextDoc()
+        && validLink()
+        && request.resource.data.papel == resource.data.papel
+        && ((self(id)
+        && active()
+        && matchesUser()
+        && request.resource.data.suspenso == resource.data.suspenso)
+        || (admin()
+        && resource.data.papel != 'admin'
+        && matchesUser())
+        || (self(id)
+        && active()
+        && resource.data.papel != 'admin'
+        && request.resource.data.suspenso == true
+        && !existsAfter(userPath(id))));
+      allow delete: if false;
+    }
+    function validHospital(d) {
+      return d.keys().hasOnly(['id', 'rev', 'nome', 'cidade', 'endereco', 'tipo', 'telefone', 'horario', 'descricao', 'responsavel', 'status', 'criado', 'motivo', 'aprovado_em', 'verificado'])
+        && nonempty(d.nome, 1900)
+        && nonempty(d.cidade, 1900)
+        && nonempty(d.endereco, 1900)
+        && d.tipo in ['Hemocentro', 'Hospital', 'Banco de sangue', 'Serviço de hemoterapia']
+        && text(d.telefone, 1900)
+        && text(d.horario, 1900)
+        && text(d.descricao, 1900)
+        && d.status in ['pendente', 'aprovado', 'rejeitado', 'suspenso']
+        && (d.responsavel == null
+        || d.responsavel is string)
+        && text(d.get('motivo', ''), 500);
+    }
+
+    match /hospitais/{id} {
+      allow read: if admin() || resource.data.status == 'aprovado' || owner(resource.data);
+      allow create: if newDoc(id)
+        && validHospital(request.resource.data)
+        && request.resource.data.status == 'pendente'
+        && ((admin()
+        && request.resource.data.responsavel == null)
+        || (signed()
+        && request.resource.data.responsavel == request.auth.uid
+        && getAfter(linkPath(request.auth.uid)).data.papel == 'instituicao'
+        && getAfter(linkPath(request.auth.uid)).data.suspenso == false));
+      allow update: if nextDoc() && validHospital(request.resource.data) && (
+        (owner(resource.data)
+          && changed(['rev', 'nome', 'cidade', 'endereco', 'tipo', 'telefone', 'horario', 'descricao', 'status', 'motivo', 'verificado'])
+          && 
+            ((request.resource.data.status == resource.data.status
+              && (resource.data.status != 'aprovado'
+              || changed(['rev', 'telefone', 'horario', 'descricao'])))
+              || (request.resource.data.status == 'pendente'
+              && resource.data.status in ['aprovado', 'rejeitado', 'pendente'])))
+         || (admin() && request.resource.data.criado == resource.data.criado && 
+            (request.resource.data.status != 'aprovado' || (activeInstitution(request.resource.data.responsavel) && 
+              ((resource.data.status in ['pendente', 'suspenso']
+                && request.resource.data.responsavel == resource.data.responsavel
+                && changed(['rev', 'status', 'aprovado_em', 'motivo', 'verificado']))
+                || (resource.data.status == 'aprovado'
+                && changed(['rev', 'telefone', 'horario', 'descricao']))))))
+      );
+      allow delete: if false;
+    }
+    match /estoques/{id} {
+      function validStock(d) {
+        return d.keys().hasOnly(['id', 'rev', 'hospital_id', 'sangue', 'nivel', 'atualizado'])
+          && d.hospital_id is string
+          && id == d.hospital_id + '_' + d.sangue
+          && blood(d.sangue)
+          && d.nivel in ['critico', 'baixo', 'adequado', 'desconhecido']
+          && text(d.atualizado, 40);
+      }
+
+      allow read: if admin() || hospitalPublic(resource.data.hospital_id) || ownerId(resource.data.hospital_id);
+      allow create: if newDoc(id)
+        && validStock(request.resource.data)
+        && (ownerAfter(request.resource.data.hospital_id)
+        || (admin()
+        && getAfter(hospitalPath(request.resource.data.hospital_id)).data.responsavel == null
+        && getAfter(hospitalPath(request.resource.data.hospital_id)).data.status == 'pendente'));
+      allow update: if nextDoc()
+        && validStock(request.resource.data)
+        && ownerId(resource.data.hospital_id)
+        && changed(['rev', 'nivel', 'atualizado']);
+      allow delete: if false;
+    }
+    function validCampaign(d) {
+      return d.keys().hasOnly(['id', 'rev', 'autor_id', 'hospital_id', 'tipo', 'titulo', 'descricao', 'sangue', 'paciente', 'faixa_etaria', 'situacao', 'imagem', 'autorizacao_paciente', 'prazo', 'status', 'criado', 'revisoes', 'publicado', 'atualizado'])
+        && 
+        d.hospital_id is string
+          && d.autor_id is string
+          && nonempty(d.titulo, 190)
+          && nonempty(d.descricao, 4000)
+          && (blood(d.sangue)
+          || d.sangue == 'todos')
+          && date(d.prazo)
+          && text(d.criado, 40)
+          && d.revisoes is list
+          && d.status in ['pendente', 'aprovado', 'rejeitado', 'suspenso', 'encerrado', 'moderado']
+          && 
+        text(d.imagem, 240000) && (d.imagem == '' || d.imagem.matches('data:image/jpeg;base64,[A-Za-z0-9+/]+=*')) && 
+        ((d.tipo == 'institucional'
+          && d.paciente == ''
+          && d.faixa_etaria == ''
+          && d.situacao == ''
+          && d.autorizacao_paciente == false)
+          || 
+          (d.tipo == 'paciente'
+            && nonempty(d.paciente, 120)
+            && d.faixa_etaria in ['crianca', 'adolescente', 'adulto', 'idoso', 'reservado']
+            && nonempty(d.situacao, 600)
+            && d.autorizacao_paciente == true));
+    }
+    function canSubmit(d) {
+      return active()
+        && self(d.autor_id)
+        && operationalId(d.hospital_id)
+        && ((role('solicitante')
+        && d.tipo == 'paciente')
+        || (role('instituicao')
+        && ownerId(d.hospital_id)));
+    }
+
+    match /campanhas/{id} {
+      allow read: if admin()
+        || (self(resource.data.autor_id)
+        && active())
+        || (resource.data.status == 'aprovado'
+        && operationalId(resource.data.hospital_id))
+        || ownerId(resource.data.hospital_id);
+      allow create: if newDoc(id)
+        && validCampaign(request.resource.data)
+        && canSubmit(request.resource.data)
+        && request.resource.data.status == 'pendente'
+        && !('publicado' in request.resource.data)
+        && request.resource.data.revisoes.size() == 0;
+      allow update: if nextDoc()
+        && validCampaign(request.resource.data)
+        && request.resource.data.autor_id == resource.data.autor_id
+        && request.resource.data.criado == resource.data.criado
+        && (
+        // Só o autor pode editar e reenviar o pedido.
+        (canSubmit(request.resource.data)
+          && resource.data.status in ['pendente', 'validada', 'rejeitado', 'suspenso']
+          && request.resource.data.status == 'pendente'
+          && request.resource.data.get('publicado', '') == resource.data.get('publicado', '')
+          && (!('publicado' in resource.data)
+          || request.resource.data.hospital_id == resource.data.hospital_id))
+        
+          || (changed(['rev', 'status', 'revisoes', 'publicado'])
+          && ownerId(resource.data.hospital_id)
+          && operationalId(resource.data.hospital_id)
+          && activeAuthor(resource.data.autor_id)
+          && pending(resource.data.status)
+          && request.resource.data.status == 'aprovado'
+          && (resource.data.tipo != 'institucional'
+          || get(linkPath(resource.data.autor_id)).data.papel == 'instituicao')
+          && nonempty(request.resource.data.publicado, 40))
+         || (changed(['rev', 'status', 'revisoes']) && (
+            (request.resource.data.status == 'encerrado'
+              && resource.data.status in ['pendente', 'validada', 'aprovado', 'rejeitado', 'suspenso']
+              && ((role('solicitante')
+              && self(resource.data.autor_id))
+              || ownerId(resource.data.hospital_id)))
+            
+              || (request.resource.data.status == 'rejeitado'
+              && pending(resource.data.status)
+              && (ownerId(resource.data.hospital_id)
+              || admin()))
+            
+              || (request.resource.data.status == 'moderado'
+              && resource.data.status == 'aprovado'
+              && (ownerId(resource.data.hospital_id)
+              || admin()))
+            
+              || (request.resource.data.status == 'suspenso'
+              && resource.data.status in ['aprovado', 'pendente', 'validada']
+              && (admin()
+              || (ownerId(resource.data.hospital_id)
+              && getAfter(hospitalPath(resource.data.hospital_id)).data.status != 'aprovado')))
+        ))
+      );
+      // O autor pode retirar campanhas ao excluir a conta.
+      allow delete: if active() && self(resource.data.autor_id) && !existsAfter(userPath(request.auth.uid));
+    }
+    match /interessados/{id} {
+      allow read: if admin() || (self(resource.data.usuario_id) && active());
+      allow create: if person()
+        && newDoc(id)
+        && request.resource.data.keys().hasOnly(['id', 'rev', 'usuario_id', 'campanha_id'])
+        && self(request.resource.data.usuario_id)
+        && id == request.auth.uid + '_' + request.resource.data.campanha_id
+        && get(campaignPath(request.resource.data.campanha_id)).data.status == 'aprovado'
+        && operationalId(get(campaignPath(request.resource.data.campanha_id)).data.hospital_id);
+      allow delete: if person() && self(resource.data.usuario_id);
+      allow update: if false;
+    }
+    match /doacoes/{id} {
+      function validDonation(d) {
+        return d.keys().hasOnly(['id', 'rev', 'usuario_id', 'nome_doador', 'hospital_id', 'campanha_id', 'data', 'status', 'criado', 'validado_por', 'validado_em'])
+          && d.usuario_id is string
+          && d.hospital_id is string
+          && date(d.data)
+          && nonempty(d.nome_doador, 190)
+          && id == d.usuario_id + '_' + d.hospital_id + '_' + d.data
+          && d.status in ['pendente', 'confirmada', 'rejeitada'];
+      }
+
+      function newDonation(d) {
+        return person()
+          && self(d.usuario_id)
+          && validDonation(d)
+          && d.nome_doador == get(userPath(request.auth.uid)).data.nome
+          && d.status == 'pendente'
+          && operationalId(d.hospital_id)
+          && !('validado_por' in d)
+          && !('validado_em' in d)
+          && (d.campanha_id == null
+          || (get(campaignPath(d.campanha_id)).data.status == 'aprovado'
+          && get(campaignPath(d.campanha_id)).data.hospital_id == d.hospital_id
+          && ! (get(campaignPath(d.campanha_id)).data.prazo<d.data)));
+      }
+
+      allow read: if admin() || (self(resource.data.usuario_id) && active()) || ownerId(resource.data.hospital_id);
+      allow create: if newDoc(id) && newDonation(request.resource.data);
+      allow update: if nextDoc() && validDonation(request.resource.data) && (
+        (resource.data.status == 'rejeitada'
+          && newDonation(request.resource.data)
+          && changed(['rev', 'status', 'nome_doador', 'campanha_id', 'criado', 'validado_por', 'validado_em']))
+          || 
+        (ownerId(resource.data.hospital_id)
+          && operationalId(resource.data.hospital_id)
+          && resource.data.status == 'pendente'
+          && resource.data.usuario_id != request.auth.uid
+          && get(linkPath(resource.data.usuario_id)).data.suspenso == false
+          && request.resource.data.status in ['confirmada', 'rejeitada']
+          && request.resource.data.validado_por == request.auth.uid
+          && changed(['rev', 'status', 'validado_por', 'validado_em'])));
+      allow delete: if active() && self(resource.data.usuario_id) && !existsAfter(userPath(request.auth.uid));
+    }
+    match /respostas_quiz/{id} {
+      allow read: if admin() || (self(resource.data.usuario_id) && active());
+      allow create: if active()
+        && self(request.resource.data.usuario_id)
+        && newDoc(id)
+        && request.resource.data.keys().hasOnly(['id', 'rev', 'usuario_id', 'pontos', 'criado'])
+        && request.resource.data.pontos in [0, 1, 2, 3];
+      allow delete: if active() && self(resource.data.usuario_id) && !existsAfter(userPath(request.auth.uid));
+    }
+    match /notificacoes/{id} {
+      allow read: if admin() || (self(resource.data.usuario_id) && active());
+      allow create: if signed()
+        && self(request.resource.data.usuario_id)
+        && getAfter(linkPath(request.auth.uid)).data.suspenso == false
+        && newDoc(id)
+        && request.resource.data.keys().hasOnly(['id', 'rev', 'usuario_id', 'titulo', 'mensagem', 'categoria', 'lida', 'criado'])
+        && nonempty(request.resource.data.titulo, 190)
+        && text(request.resource.data.mensagem, 500)
+        && request.resource.data.lida == false;
+      allow update: if active()
+        && self(resource.data.usuario_id)
+        && nextDoc()
+        && changed(['rev', 'lida'])
+        && request.resource.data.lida == true;
+      allow delete: if active() && self(resource.data.usuario_id) && !existsAfter(userPath(request.auth.uid));
+    }
+    match /denuncias/{id} {
+      allow read: if admin() || (self(resource.data.usuario_id) && active());
+      allow create: if active()
+        && self(request.resource.data.usuario_id)
+        && newDoc(id)
+        && request.resource.data.keys().hasOnly(['id', 'rev', 'usuario_id', 'campanha_id', 'motivo', 'status'])
+        && request.resource.data.status == 'pendente'
+        && nonempty(request.resource.data.motivo, 500)
+        && get(campaignPath(request.resource.data.campanha_id)).data.status == 'aprovado';
+      allow update: if admin() && nextDoc() && changed(['rev', 'status']) && request.resource.data.status == 'resolvida';
+      allow delete: if active() && self(resource.data.usuario_id) && !existsAfter(userPath(request.auth.uid));
+    }
+    match /auditoria/{id} {
+      allow read: if admin() || (self(resource.data.usuario_id) && active());
+      allow create: if signed()
+        && self(request.resource.data.usuario_id)
+        && getAfter(linkPath(request.auth.uid)).data.suspenso == false
+        && newDoc(id)
+        && request.resource.data.keys().hasOnly(['id', 'rev', 'usuario_id', 'acao', 'criado'])
+        && nonempty(request.resource.data.acao, 500);
+      allow delete: if active() && self(resource.data.usuario_id) && !existsAfter(userPath(request.auth.uid));
+    }
+    match /{all=**} {
+      allow read, write: if false;
+    }
+  }
+}

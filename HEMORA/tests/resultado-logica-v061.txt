@@ -1,0 +1,1 @@
+PASS: cadastro institucional, estoques, papéis, autoria, aprovação, interesse, confirmação, notificações e suspensão.

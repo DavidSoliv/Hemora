@@ -1,0 +1,2 @@
+PASS: 425 notificações, marcação sem gravações por aviso, isolamento entre contas, novo aviso não lido, templates Sobre/Login/Cadastro.
+PASS: conteúdo longo sem truncamento, clique, pausa, retomada, proteção de senhas, bloqueio de áudio, preferência e redesenho.

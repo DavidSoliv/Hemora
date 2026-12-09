@@ -1,0 +1,4 @@
+Admin: Alterações salvas.
+Instituição: Aprovada e publicada pela instituição.
+PASS navegador: cadastro real Auth emulado, promoção admin via console emulado, instituição, estoques, solicitação privada e publicação pública em quatro sessões.
+✔  Script exited successfully (code 0)

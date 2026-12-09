@@ -1,0 +1,8 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "campanhas", "fieldPath": "imagem", "indexes": [] },
+    { "collectionGroup": "campanhas", "fieldPath": "revisoes", "indexes": [] },
+    { "collectionGroup": "campanhas", "fieldPath": "descricao", "indexes": [] }
+  ]
+}

@@ -1,0 +1,4 @@
+PASS registro atômico e bloqueio de autopromoção
+PASS privacidade de contas, instituição e estoques
+PASS autoria, publicação, consultas e revisões
+PASS confirmação de doação e bloqueio após suspensão
